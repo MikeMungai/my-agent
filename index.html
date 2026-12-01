@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My agent</title>
+<h3>My agent</h3>
+<input id="q" style="width:70%;font-size:16px" placeholder="Ask something">
+<button id="go" style="font-size:16px" disabled>Send</button>
+<pre id="log" style="white-space:pre-wrap">Loading...</pre>
+
+<script type="module">
+import * as webllm from "https://esm.run/@mlc-ai/web-llm@0.2.89";
+const MODEL = "Qwen3.5-2B-q4f16_1-MLC";
+const out = document.getElementById("log");
+const go = document.getElementById("go");
+const log = t => out.textContent += t + "\n";
+
+const tools = {
+  time: () => new Date().toString(),
+  calculate: x => /^[\d\s+\-*\/().]+$/.test(x)
+    ? String(Function("return (" + x + ")")()) : "Only arithmetic is allowed",
+  save_note: x => {
+    localStorage.notes = (localStorage.notes || "") + x + "\n";
+    return "Saved";
+  },
+  read_notes: () => localStorage.notes || "No notes yet"
+};
+
+const schema = JSON.stringify({
+  type: "object",
+  properties: {
+    tool: { type: "string", enum: [...Object.keys(tools), "answer"] },
+    input: { type: "string" }
+  },
+  required: ["tool", "input"]
+});
+
+const messages = [{ role: "system", content:
+`You are a study agent for biology, economics and English.
+Explain clearly, then ask one question to check understanding.
+In English, give feedback on my writing before suggesting rewrites.
+Say when you are unsure. Never invent facts or quotes.
+
+Always reply with JSON {"tool": ..., "input": ...}.
+Tools: time (current date and time), calculate (input: arithmetic),
+save_note (input: note text), read_notes.
+After a tool result, use another tool or reply with tool "answer",
+putting your reply in input.` }];
+
+let engine;
+try {
+  engine = await webllm.CreateMLCEngine(MODEL, {
+    initProgressCallback: p => out.textContent = p.text + "\n"
+  });
+  go.disabled = false;
+  log("Ready.");
+} catch (e) { log("Could not load the model: " + e.message); }
+
+go.onclick = async () => {
+  const q = document.getElementById("q").value.trim();
+  if (!q) return;
+  go.disabled = true;
+  log("You: " + q);
+  messages.push({ role: "user", content: q });
+  try {
+    let done = false;
+    for (let i = 0; i < 5 && !done; i++) {
+      const r = await engine.chat.completions.create({
+        messages, temperature: 0.2, max_tokens: 700,
+        response_format: { type: "json_object", schema },
+        extra_body: { enable_thinking: false }
+      });
+      const text = r.choices[0].message.content;
+      messages.push({ role: "assistant", content: text });
+      const { tool, input } = JSON.parse(text);
+      if (tool === "answer") { log("Agent: " + input); done = true; break; }
+      const result = tools[tool](input);
+      log(`[${tool}] ${result}`);
+      messages.push({ role: "user", content: "Tool result: " + result });
+    }
+    if (!done) log("Stopped after 5 steps.");
+  } catch (e) { log("Error: " + e.message); }
+  go.disabled = false;
+};
+</script>
